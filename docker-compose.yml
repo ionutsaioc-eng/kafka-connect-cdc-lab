@@ -1,0 +1,154 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.0.1
+    hostname: zookeeper
+    container_name: kc-zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+
+  kafka:
+    image: confluentinc/cp-kafka:7.0.1
+    hostname: kafka
+    container_name: kc-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+
+  kafka-connect:
+    image: confluentinc/cp-kafka-connect:7.0.1
+    hostname: kafka-connect
+    container_name: kc-connect
+    depends_on:
+      kafka:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8083:8083"
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:9092
+      CONNECT_REST_ADVERTISED_HOST_NAME: kafka-connect
+      CONNECT_GROUP_ID: compose-connect-group
+      CONNECT_CONFIG_STORAGE_TOPIC: docker-connect-configs
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_TOPIC: docker-connect-offsets
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_TOPIC: docker-connect-status
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "true"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "true"
+      CONNECT_PLUGIN_PATH: "/usr/share/java,/usr/share/confluent-hub-components"
+      CONNECT_LOG4J_LOGGERS: org.apache.zookeeper=ERROR,org.I0Itec.zkclient=ERROR,org.reflections=ERROR
+      CONNECT_URL: http://localhost:8083
+      CONNECTORS_DIR: /tmp/connectors
+    volumes:
+      - ./connectors:/tmp/connectors:ro
+      - ./scripts:/tmp/scripts:ro
+      # Pre-downloaded Debezium MySQL plugin (Confluent Hub no longer hosts 1.9.x)
+      - ./plugins/debezium-connector-mysql:/usr/share/confluent-hub-components/debezium-connector-mysql:ro
+    entrypoint: ["/bin/bash", "/tmp/scripts/connect-entrypoint.sh"]
+
+  mysql:
+    image: mysql:8.0
+    hostname: mysql
+    container_name: kc-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_USER: kafka
+      MYSQL_PASSWORD: kafka
+      MYSQL_DATABASE: kafka_db
+      MYSQL_DEFAULT_AUTHENTICATION_PLUGIN: mysql_native_password
+    volumes:
+      # Only SQL init scripts here (not my.cnf)
+      - ./mysql-init/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./mysql-init/my.cnf:/etc/mysql/conf.d/my.cnf:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-prootpass"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:13
+    hostname: postgres
+    container_name: kc-postgres
+    # Host 5432/5433 are already in use on this machine
+    ports:
+      - "15432:5432"
+    environment:
+      POSTGRES_USER: kafka
+      POSTGRES_PASSWORD: kafka
+      POSTGRES_DB: kafka_db
+    volumes:
+      - ./postgres-init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kafka -d kafka_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.0.1
+    hostname: schema-registry
+    container_name: kc-schema-registry
+    depends_on:
+      - kafka
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+
+  kafkacat:
+    image: confluentinc/cp-kafkacat:7.0.1
+    container_name: kc-kafkacat
+    depends_on:
+      - kafka
+      - schema-registry
+    entrypoint: ["sleep", "infinity"]
+
+  # Event-grade CDC: raw Debezium -> CloudEvents JSON + Avro (Schema Registry)
+  cdc-to-events:
+    image: python:3.12-slim
+    container_name: kc-cdc-to-events
+    depends_on:
+      - kafka
+      - schema-registry
+    working_dir: /app
+    volumes:
+      - ./services/cdc-to-events:/app:ro
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      SOURCE_TOPIC: dbserver1.kafka_db.customers
+      EVENTS_TOPIC: customer.events
+      AVRO_TOPIC: customer.events.avro
+      AVRO_SCHEMA_PATH: /app/schemas/CustomerEvent.avsc
+      GROUP_ID: cdc-to-events
+      EMIT_SNAPSHOTS: "false"
+    command:
+      - bash
+      - -c
+      - |
+        pip install -q kafka-python-ng==2.2.3 "confluent-kafka[avro,schemaregistry]==2.6.1"
+        python mapper.py

@@ -1,0 +1,27 @@
+{
+  "name": "mysql-source-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+    "tasks.max": "1",
+    "database.hostname": "mysql",
+    "database.port": "3306",
+    "database.user": "kafka",
+    "database.password": "kafka",
+    "database.server.id": "184054",
+    "database.server.name": "dbserver1",
+    "database.include.list": "kafka_db",
+    "table.include.list": "kafka_db.customers",
+    "database.history.kafka.bootstrap.servers": "kafka:9092",
+    "database.history.kafka.topic": "schema-changes.kafka_db",
+    "database.history.skip.unparseable.ddl": "true",
+    "include.schema.changes": "false",
+    "database.allowPublicKeyRetrieval": "true",
+    "database.connectionTimeZone": "UTC",
+    "database.serverTimezone": "UTC",
+    "database.ssl.mode": "disabled",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "true",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "true"
+  }
+}

@@ -1,0 +1,21 @@
+# Downloaded connector plugins (use ./scripts/fetch-plugins.sh)
+plugins/
+*.tgz
+*.tar.gz
+*.zip
+
+# Local / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Docker / local state leftovers
+*.log
